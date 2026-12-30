@@ -108,7 +108,7 @@ class CoinbaseFeed:
         recent = sum(r[5] for r in candles[half:])
         return (recent / previous - 1) * 100 if previous > 0 else None
 
-    def confirmation(self, symbol):
+    def confirmation(self, symbol, include_depth=True):
         candles, step = self._history(symbol)
         if candles is None:
             return None
@@ -122,19 +122,21 @@ class CoinbaseFeed:
             log.info('CONFIRMATION SKIPPED %s: insufficient volume or invalid candle prices', symbol)
             return None
         vwap = sum(float(r[4])*float(r[5]) for r in candles) / total_volume
-        book = self.get('/products/'+symbol+'/book', params={'level':2})
-        bid_depth = sum(float(x[1]) for x in book.get('bids',[])[:10])
-        ask_depth = sum(float(x[1]) for x in book.get('asks',[])[:10])
-        if (not all(math.isfinite(v) for v in (bid_depth, ask_depth, vwap))
-                or bid_depth <= 0 or ask_depth <= 0 or vwap <= 0):
-            log.info('CONFIRMATION SKIPPED %s: insufficient order-book depth or VWAP', symbol)
-            return None
+        depth_ratio = None
+        if include_depth:
+            book = self.get('/products/'+symbol+'/book', params={'level':2})
+            bid_depth = sum(float(x[1]) for x in book.get('bids',[])[:10])
+            ask_depth = sum(float(x[1]) for x in book.get('asks',[])[:10])
+            if (not all(math.isfinite(v) for v in (bid_depth, ask_depth, vwap))
+                    or bid_depth <= 0 or ask_depth <= 0 or vwap <= 0):
+                return None
+            depth_ratio = bid_depth/ask_depth
         result = {'candle_seconds': step, 'rvol': recent/baseline,
                   'momentum_5m_pct': 100*(closes[-1]/closes[-1 - 300 // step]-1),
                   'momentum_15m_pct': 100*(closes[-1]/closes[-1 - 900 // step]-1),
                   'vwap_gap_pct': 100*(closes[-1]/vwap-1),
-                  'depth_ratio': bid_depth/ask_depth}
-        log.info('CONFIRMATION READY %s rvol=%.2f momentum5m=%.2f momentum15m=%.2f depth=%.2f',
+                  'depth_ratio': depth_ratio}
+        log.info('CONFIRMATION READY %s rvol=%.2f momentum5m=%.2f momentum15m=%.2f depth=%s',
                  symbol, result['rvol'], result['momentum_5m_pct'],
                  result['momentum_15m_pct'], result['depth_ratio'])
         return result
