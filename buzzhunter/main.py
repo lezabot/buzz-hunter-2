@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import yaml
-from .core import entry_allowed, evaluate, entry_rejection_reasons
+from .core import entry_allowed, evaluate, entry_rejection_reasons, utc_day
 from .market import CoinbaseFeed
 from .portfolio import PaperPortfolio
 
@@ -82,7 +82,7 @@ def scan(cfg, feed, trends, portfolio, status_path):
                        and m['spread_pct'] <= float(risk['max_spread_pct'])]
         for _, symbol, _, m in preliminary[:max_checks]:
             try:
-                m['confirmation'] = feed.confirmation(symbol)
+                m['confirmation'] = feed.confirmation(symbol, include_depth=False)
                 confirmed_symbols.add(symbol)
             except Exception as exc:
                 log.warning('Confirmation unavailable %s: %s', symbol, exc)
@@ -91,7 +91,7 @@ def scan(cfg, feed, trends, portfolio, status_path):
         if advanced.get('enabled', False) and symbol not in confirmed_symbols:
             reasons = [r for r in reasons if r != 'momentum_confirmation_unavailable']
             reasons.append('confirmation_not_requested_preliminary_filters')
-        log.info('CANDIDATE %s score=%.1f price=%.8f volume24h=%.0f spread=%.4f change24h=%.2f spike15m=%s eligible=%s reasons=%s',
+        log.debug('CANDIDATE %s score=%.1f price=%.8f volume24h=%.0f spread=%.4f change24h=%.2f spike15m=%s eligible=%s reasons=%s',
                  symbol, score, m['price'], m['volume_usd_24h'], m['spread_pct'],
                  m['change_24h_pct'], m.get('volume_spike_pct'), not reasons, reasons)
     purchased = []
@@ -110,7 +110,15 @@ def scan(cfg, feed, trends, portfolio, status_path):
               'positions': list(portfolio.state['positions']), 'paper_buys': purchased,
               'halted_for_day': portfolio.halted(prices), 'missing_held_prices': sorted(missing_held),
               'top_signals': top}
+    daily = [t for t in portfolio.state['trades'] if utc_day(t['ts']) == utc_day(now)]
+    sales = [t for t in daily if t['side'] == 'SELL']
+    status['daily'] = {'buys': sum(t['side'] == 'BUY' for t in daily),
+                       'sells': len(sales),
+                       'wins': sum(t.get('pnl', 0) > 0 for t in sales),
+                       'losses': sum(t.get('pnl', 0) < 0 for t in sales),
+                       'realized_net_usd': round(sum(t.get('pnl', 0) for t in sales), 2)}
     write_status(status_path, status)
+    log.info('PAPER DAILY %s', json.dumps(status['daily'], separators=(',', ':')))
     log.info('MARKET SCAN COMPLETE checked=%d equity=$%.2f cash=$%.2f positions=%d paper_buys=%d top=%s',
              len(markets), status['equity_usd'], status['cash_usd'], len(status['positions']), len(purchased),
              ', '.join(f"{x['symbol']}:{x['score']}" for x in top[:5]))
@@ -122,7 +130,7 @@ def main():
     parser.add_argument('--once', action='store_true', help='Run one scan then exit, for diagnostics only')
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s', force=True, stream=sys.stdout)
-    log.info('BUZZ HUNTER 3.1 STARTING - PAPER MODE ONLY (GOOGLE TRENDS DISABLED)')
+    log.info('BUZZ HUNTER 3.2 STARTING - PAPER MODE ONLY (GOOGLE TRENDS DISABLED)')
     try:
         log.info('STARTUP STEP 1: loading config from %s (cwd=%s)', args.config, os.getcwd())
         cfg = yaml.safe_load(Path(args.config).read_text())
